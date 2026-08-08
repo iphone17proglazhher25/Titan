@@ -1,0 +1,104 @@
+import os
+import cv2
+import pickle
+import time
+import numpy as np
+import face_recognition
+
+DB_PATH = "encodings.pkl"
+CAM_INDEX = 0
+TOLERANCE = 0.6  # lower = stricter
+
+def load_db(path=DB_PATH):
+    if os.path.exists(path):
+        with open(path, "rb") as f:
+            return pickle.load(f)
+    return {"names": [], "encodings": []}
+
+def save_db(db, path=DB_PATH):
+    with open(path, "wb") as f:
+        pickle.dump(db, f)
+
+def enroll_from_camera(name, samples=5, cam_index=CAM_INDEX):
+    db = load_db()
+    cap = cv2.VideoCapture(cam_index)
+    print(f"Enrolling {name}. Please position your face in front of the camera.")
+    collected = 0
+    tries = 0
+    while collected < samples and tries < samples*10:
+        ret, frame = cap.read()
+        if not ret:
+            break
+        rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
+        boxes = face_recognition.face_locations(rgb)
+        if len(boxes) == 1:
+            enc = face_recognition.face_encodings(rgb, boxes)[0]
+            db["names"].append(name)
+            db["encodings"].append(enc)
+            collected += 1
+            print(f"Captured sample {collected}/{samples}")
+            time.sleep(0.5)
+        else:
+            # show frame and instruction
+            cv2.putText(frame, "Show a single face to enroll", (10,30),
+                        cv2.FONT_HERSHEY_SIMPLEX, 0.7, (0,0,255), 2)
+            cv2.imshow("Enroll", frame)
+            if cv2.waitKey(1) & 0xFF == ord('q'):
+                break
+        tries += 1
+    cap.release()
+    cv2.destroyAllWindows()
+    save_db(db)
+    print(f"Enrollment complete. {collected} samples saved for {name}.")
+
+def recognize_loop(cam_index=CAM_INDEX, tolerance=TOLERANCE):
+    db = load_db()
+    if not db["encodings"]:
+        print("No enrolled faces in DB. Enroll first.")
+        return
+    cap = cv2.VideoCapture(cam_index)
+    print("Starting recognition. Press 'q' to quit.")
+    while True:
+        ret, frame = cap.read()
+        if not ret:
+            break
+        small = cv2.resize(frame, (0,0), fx=0.5, fy=0.5)
+        rgb = cv2.cvtColor(small, cv2.COLOR_BGR2RGB)
+        boxes = face_recognition.face_locations(rgb)
+        encs = face_recognition.face_encodings(rgb, boxes)
+        for (top,right,bottom,left), enc in zip(boxes, encs):
+            top *= 2; right *= 2; bottom *= 2; left *= 2
+            dists = face_recognition.face_distance(db["encodings"], enc)
+            if len(dists) > 0:
+                best_idx = np.argmin(dists)
+                best_dist = dists[best_idx]
+                if best_dist <= tolerance:
+                    name = db["names"][best_idx]
+                    label = f"{name} ({best_dist:.2f})"
+                else:
+                    label = f"Unknown ({best_dist:.2f})"
+            else:
+                label = "Unknown"
+            cv2.rectangle(frame, (left, top), (right, bottom), (0,255,0), 2)
+            cv2.putText(frame, label, (left, top-10),
+                        cv2.FONT_HERSHEY_SIMPLEX, 0.75, (0,255,0), 2)
+        cv2.imshow("Recognition", frame)
+        if cv2.waitKey(1) & 0xFF == ord('q'):
+            break
+    cap.release()
+    cv2.destroyAllWindows()
+
+if __name__ == "__main__":
+    import argparse
+    p = argparse.ArgumentParser()
+    p.add_argument("--enroll", help="Enroll a new person by name")
+    p.add_argument("--recognize", action="store_true", help="Start recognition loop")
+    p.add_argument("--cam", type=int, default=CAM_INDEX)
+    args = p.parse_args()
+    CAM_INDEX = args.cam
+    if args.enroll:
+        enroll_from_camera(args.enroll, cam_index=CAM_INDEX)
+    elif args.recognize:
+        recognize_loop(cam_index=CAM_INDEX)
+    else:
+        print("Usage: --enroll NAME  or --recognize")
